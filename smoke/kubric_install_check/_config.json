@@ -1,0 +1,69 @@
+{
+ "config": {
+  "master": {
+   "fps": 48,
+   "num_frames": 289,
+   "width": 832,
+   "height": 480,
+   "contact_frame_range": [
+    112,
+    128
+   ],
+   "contact_tolerance_frames": 1.0,
+   "samples_per_pixel": 64,
+   "crf": 17,
+   "persistent_data": true,
+   "render_threads": 8,
+   "decode_workers": 2
+  },
+  "arm": "legacy",
+  "material_pair": "random",
+  "acceptance": {
+   "max_attempts": 60,
+   "min_post_inframe_s": 1.0,
+   "min_violation_residual": 0.05,
+   "physics_check_tol": 0.05
+  },
+  "splits": {
+   "train": 0.7,
+   "val": 0.15
+  },
+  "nuisance_frac": 0.2,
+  "out_dir": "data",
+  "_source": "configs/data/f7_freefall.yaml",
+  "family": "f7",
+  "seed_offset": 700000,
+  "n_groups": 700,
+  "subfamilies": {
+   "projectile": 300,
+   "drop": 200,
+   "bounce": 200
+  },
+  "twins": {
+   "bounce_ladder": [
+    0.5,
+    0.55,
+    0.6,
+    0.65,
+    0.7,
+    0.75,
+    0.8,
+    0.85,
+    0.9,
+    0.95,
+    1.0,
+    1.05,
+    1.1,
+    1.15,
+    1.2,
+    1.25,
+    1.3,
+    1.35,
+    1.4,
+    1.45,
+    1.5
+   ]
+  }
+ },
+ "hash": "3eb04a12330b"
+}

@@ -1,0 +1,53 @@
+{
+ "group": "f7_700000",
+ "status": "ok",
+ "seed": 700000,
+ "family": "f7",
+ "subfamily": "projectile",
+ "split": "test",
+ "twins": [
+  "legal",
+  "legal_e04",
+  "gravity_x15",
+  "vx_x06"
+ ],
+ "event_frame": 122,
+ "first_post_contact_frame": 123,
+ "accepted_attempt": 0,
+ "n_rejections": 0,
+ "render_device": "OPTIX: NVIDIA H200",
+ "physics_check": {
+  "twin": "legal",
+  "from_frame": 86,
+  "to_frame": 170,
+  "max_err_m": 0.00894140624993578,
+  "step_rate": 960
+ },
+ "summaries": {
+  "legal": {
+   "legal": true,
+   "violated_law": null,
+   "violation_magnitude": 0.0,
+   "energy_physical": true
+  },
+  "legal_e04": {
+   "legal": true,
+   "violated_law": null,
+   "violation_magnitude": 0.0,
+   "energy_physical": true
+  },
+  "gravity_x15": {
+   "legal": false,
+   "violated_law": "gravity",
+   "violation_magnitude": 1.5,
+   "energy_physical": false
+  },
+  "vx_x06": {
+   "legal": false,
+   "violated_law": "gravity",
+   "violation_magnitude": 0.6,
+   "energy_physical": true
+  }
+ },
+ "seconds": 489.0367388725281
+}
