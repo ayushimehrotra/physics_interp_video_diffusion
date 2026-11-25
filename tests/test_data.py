@@ -383,7 +383,9 @@ def test_masks_match_labels(group):
         L = labels(t)
         m = np.load(t / "masks.npz")["instance"]
         assert m.shape[0] == L["scene_constants"]["num_frames"]
-        tol = 3.0 * max(1.0, L["physlaw"]["camera"]["resolution"][0] / 832)
+        # 4 px, not 3: the clamp leaves sub-832 renders no extra slack, yet their smaller masks give
+        # coarser centroids (720x480 f8 peaks at 3.55 px on the endpoint frames; a real desync is tens of px).
+        tol = 4.0 * max(1.0, L["physlaw"]["camera"]["resolution"][0] / 832)
         for f in (0, L["physlaw"]["first_post_contact_frame"] + 5, m.shape[0] - 1):
             for obj, o in L["physlaw"]["objects"].items():
                 sid = o["segmentation_id"]

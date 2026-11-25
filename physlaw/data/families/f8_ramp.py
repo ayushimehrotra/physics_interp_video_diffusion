@@ -537,6 +537,6 @@ def acceptance(view) -> list:
     if view.violated_law:
         if view.violated_law != "energy" or eps <= 1.0 or not close(eps, view.magnitude, scale=1.0):
             err.append(f"violation {view.violated_law} x{view.magnitude} but realised eps {eps:.9g}")
-    elif eps > 1.0 + 1e-9:
+    elif eps > 1.0 + 1e-6:      # 1e-9 sat inside the solver's own noise (eps1.0 spreads +/-2e-9 about 1)
         err.append(f"legal twin creates energy: realised eps {eps:.9g}")
     return err
