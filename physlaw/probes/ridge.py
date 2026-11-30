@@ -24,6 +24,11 @@ Protocol
   training fold) are zeroed instead of being divided by a tiny sd.
 * No permutation null (cut 2026-11-11): the winner's curse over the searched grid is handled by
   held-out selection (``probes.select``).
+* Groups are split by BASE group (:func:`physlaw.data.nuisance.base_group`): a group's nuisance variant
+  (``<group>_nuisance``, the same physics re-rendered) always falls in the same fold / half / bootstrap draw as its
+  base group, so a probe never trains on one and is tested on the other. Callers keep passing the raw group ids.
+* Fewer than two (base) groups in a training fold: the inner penalty search has nothing to hold out, so the middle
+  penalty is used (as in :func:`fit_select`) instead of an all-NaN search.
 
 Solved through an SVD of the centred training matrix, so all penalties cost one
 decomposition per fold.
@@ -35,8 +40,16 @@ from typing import Mapping, Sequence
 
 import numpy as np
 
+from physlaw.data.nuisance import base_groups
+
 DEFAULT_ALPHAS = (1e-2, 1e-1, 1.0, 1e1, 1e2, 1e3, 1e4, 1e5)
 SD_REL_TOL = 1e-8
+SST_REL_TOL = 1e-12     # an output whose sum of squares about its mean is below this x sum(y²) does not vary (R² NaN)
+
+
+def n_groups(groups) -> int:
+    """Number of distinct BASE groups (a nuisance variant counts with its base group)."""
+    return len(set(base_groups(groups).ravel()))
 
 
 def feature_scale(X: np.ndarray) -> np.ndarray:
@@ -52,7 +65,9 @@ def feature_scale(X: np.ndarray) -> np.ndarray:
 
 
 def grouped_kfold(groups: np.ndarray, k: int, seed: int) -> list[np.ndarray]:
-    """Test-index arrays; whole groups per fold, groups shuffled by ``seed``."""
+    """Test-index arrays; whole BASE groups per fold (a nuisance variant with its base group), base groups shuffled
+    by ``seed``. Without nuisance variants this is the plain grouped split (same folds as before)."""
+    groups = base_groups(groups)
     uniq = np.unique(groups)
     rng = np.random.default_rng(seed)
     order = rng.permutation(uniq)
@@ -61,14 +76,21 @@ def grouped_kfold(groups: np.ndarray, k: int, seed: int) -> list[np.ndarray]:
     return [np.where(f == i)[0] for i in range(k)]
 
 
+def varies(y: np.ndarray) -> np.ndarray:
+    """Per output column of y [n, m]: does it vary? Sum of squares about the mean above SST_REL_TOL x sum(y²): the
+    mean of identical floats is not always exact, and a rounding-level SST (~1e-32) must not count as variance."""
+    sst = ((y - y.mean(0)) ** 2).sum(0)
+    return sst > SST_REL_TOL * (y ** 2).sum(0)
+
+
 def r2_score(y: np.ndarray, yhat: np.ndarray) -> float:
-    """R^2 over all outputs on targets standardised per output: the mean over outputs with non-zero variance of
+    """R^2 over all outputs on targets standardised per output: the mean over outputs that vary (:func:`varies`) of
     1 - SSE_j / SST_j (= the pooled 1 - SSE / SST after dividing each output by its sd). One output: the usual R^2.
     NaN when no output varies."""
     y, yhat = np.atleast_2d(y.T).T, np.atleast_2d(yhat.T).T
     sse = ((y - yhat) ** 2).sum(0)
     sst = ((y - y.mean(0)) ** 2).sum(0)
-    ok = sst > 0
+    ok = varies(y)
     return float(np.mean(1.0 - sse[ok] / sst[ok])) if ok.any() else float("nan")
 
 
@@ -117,7 +139,9 @@ def _score(y, yhat, binary):
 
 
 def _inner_alpha(X, Y, groups, alphas, k, seed, binary, standardize):
-    folds = grouped_kfold(groups, k, seed + 10_000)
+    if n_groups(groups) < 2:            # nothing to hold out: the middle penalty (fit_select's rule)
+        return alphas[len(alphas) // 2]
+    folds = grouped_kfold(groups, min(k, n_groups(groups)), seed + 10_000)
     preds = {a: np.zeros_like(Y, dtype=np.float64) for a in alphas}
     for te in folds:
         tr = np.setdiff1d(np.arange(len(Y)), te)
@@ -148,6 +172,7 @@ def fit_probe(X: np.ndarray, y: np.ndarray, groups: np.ndarray, *, binary: bool 
     groups = np.asarray(groups)
     oof = np.zeros((fold_seeds, *Y.shape))
     scores, chosen = [], []
+    k = min(k, n_groups(groups))
     for seed in range(fold_seeds):
         for te in grouped_kfold(groups, k, seed):
             tr = np.setdiff1d(np.arange(len(Y)), te)
@@ -186,8 +211,8 @@ def fit_select(Xc: Mapping[str, np.ndarray], Y: np.ndarray, groups: np.ndarray, 
     rows = np.asarray(rows)
     g = groups[rows]
     best = (-np.inf, None, alphas[len(alphas) // 2])
-    if len(set(g)) >= 2:
-        folds = grouped_kfold(g, min(k, len(set(g))), seed + 10_000)
+    if n_groups(g) >= 2:
+        folds = grouped_kfold(g, min(k, n_groups(g)), seed + 10_000)
         for c, X in Xc.items():
             P = {a: np.zeros((len(rows), Y.shape[1])) for a in alphas}
             for te in folds:
@@ -211,7 +236,7 @@ def _affine(P: np.ndarray, Y: np.ndarray, groups: np.ndarray, t_min: float = 3.0
     not independent): a probe without signal has d ~ 0, and dividing by it would blow its noise up without bound, so
     such an output keeps the raw ridge prediction (identity map, ~ the training mean). Constant columns: identity."""
     d, c = np.ones(Y.shape[1]), np.zeros(Y.shape[1])
-    _, gi = np.unique(groups, return_inverse=True)
+    _, gi = np.unique(base_groups(groups), return_inverse=True)       # clusters: base groups
     for j in range(Y.shape[1]):
         y, p = Y[:, j], P[:, j]
         if gi.max() < 2 or np.ptp(y) <= 1e-12 or np.ptp(p) <= 1e-12:
@@ -233,10 +258,10 @@ def fit_instrument(Xc: Mapping[str, np.ndarray], Y: np.ndarray, groups: np.ndarr
     rows = np.arange(len(Y)) if rows is None else np.asarray(rows)
     c, f, r2, a = fit_select(Xc, Y, groups, rows, alphas, k, seed)
     g = groups[rows]
-    if len(set(g)) < 2:
+    if n_groups(g) < 2:
         return c, f, r2
     P = np.zeros((len(rows), Y.shape[1]))
-    for te in grouped_kfold(g, min(k, len(set(g))), seed + 20_000):
+    for te in grouped_kfold(g, min(k, n_groups(g)), seed + 20_000):
         tr = np.setdiff1d(np.arange(len(rows)), te)
         P[te] = _SVDRidge(Xc[c][rows[tr]], Y[rows[tr]], True).predict(Xc[c][rows[te]], a * len(tr) / len(rows))
     cal = _affine(P, Y[rows], g)
@@ -265,7 +290,7 @@ def instrument_folds(Xc: Mapping, Y, groups: np.ndarray, fit_rows=None, k: int =
     fg = groups[fit_rows]
     folds = []
     for s in range(seeds):
-        for te in grouped_kfold(fg, min(k, len(set(fg))), s):
+        for te in grouped_kfold(fg, min(k, n_groups(fg)), s):
             test = set(fg[te])
             c, f, _ = fit_instrument(Xc, Y, groups, fit_rows[~np.isin(fg, list(test))], alphas, k, s)
             folds.append((test, set(fg) - test, c, f))
@@ -362,11 +387,14 @@ CONTROLS = ("scene", "object")
 
 
 def control_targets(Y: np.ndarray, groups: np.ndarray, object_ids=None, seed: int = 0) -> dict[str, np.ndarray]:
-    """{"scene": Y with whole groups' blocks permuted across groups (a derangement; rows matched by position inside
-    the group, cyclically when sizes differ), "object": a fixed random target row per object-identity id} (``object``
-    only when ``object_ids`` [n] is given)."""
+    """{"scene": Y with whole BASE groups' blocks permuted across base groups (a derangement, so no group receives
+    its own nuisance variant's values; rows matched by position inside the group, cyclically when sizes differ),
+    "object": a fixed random target row per object-identity id} (``object`` only when ``object_ids`` [n] is given).
+    The object draw is repeated (up to 50 times, deterministic in ``seed``) while it would give every clip the same
+    value although the target varies: a constant control has no R² (selectivity NaN). It stays constant only with a
+    single identity class or a constant target; :func:`selectivity` then flags ``control_degenerate``."""
     Y = np.asarray(Y, np.float64)
-    groups = np.asarray(groups)
+    groups = base_groups(groups)
     rng = np.random.default_rng(seed)
     ug = np.unique(groups)
     rows = {g: np.where(groups == g)[0] for g in ug}
@@ -379,8 +407,13 @@ def control_targets(Y: np.ndarray, groups: np.ndarray, object_ids=None, seed: in
     out = {"scene": scene}
     if object_ids is not None:
         ids = np.asarray(object_ids)
-        pick = {i: Y[rng.integers(len(Y))] for i in np.unique(ids)}
-        out["object"] = np.stack([pick[i] for i in ids])
+        Y2 = Y.reshape(len(Y), -1)
+        for _ in range(50):
+            pick = {i: Y[rng.integers(len(Y))] for i in np.unique(ids)}
+            obj = np.stack([pick[i] for i in ids])
+            if varies(obj.reshape(len(obj), -1)).any() or not varies(Y2).any() or len(pick) < 2:
+                break
+        out["object"] = obj
     return out
 
 
@@ -388,7 +421,7 @@ def partial_strata(A: np.ndarray, strata, groups) -> np.ndarray:
     """A [m, ...] minus, per row, the mean of A over the rows of OTHER groups in the same stratum (a row's own group
     never enters its correction; a stratum no other group has is left as is). Returns [m, d] float64."""
     A = np.asarray(A, np.float64).reshape(len(A), -1)
-    strata, groups = np.asarray(strata), np.asarray(groups)
+    strata, groups = np.asarray(strata), base_groups(groups)      # a nuisance variant is not an "other" group
     out = A.copy()
     for t in np.unique(strata):
         r = np.where(strata == t)[0]
@@ -404,9 +437,12 @@ def selectivity(Y, P, Yc, Pc, groups, n_boot: int = 500, seed: int = 0) -> dict:
     """Real out-of-fold R² (targets Y, predictions P) minus the control task's (Yc, Pc), with a group-bootstrap 95%
     CI of the difference (the same resampled groups for both)."""
     Y, P, Yc, Pc = (np.asarray(a, np.float64).reshape(len(groups), -1) for a in (Y, P, Yc, Pc))
-    groups = np.asarray(groups)
+    groups = base_groups(groups)                                   # bootstrap draws whole base groups
     r, c = r2_score(Y, P), r2_score(Yc, Pc)
     out = {"r2": r, "control_r2": c, "selectivity": r - c, "ci95": [float("nan")] * 2}
+    if not varies(Yc).any():          # e.g. one object-identity class: the control task has nothing to fit
+        out["control_degenerate"] = True
+        return out
     ug = np.unique(groups)
     if n_boot and len(ug) > 1:
         by = [np.where(groups == g)[0] for g in ug]

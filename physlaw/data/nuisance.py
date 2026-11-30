@@ -17,6 +17,26 @@ import numpy as np
 from physlaw.data.families import Camera
 
 
+SUFFIX = "_nuisance"     # generate.py writes a group's nuisance variant to <group>_nuisance/
+
+
+def base_group(gid) -> str:
+    """The base group of a group id: ``<group>_nuisance`` -> ``<group>``, anything else unchanged. A nuisance variant
+    has its base group's physics, so every split by group (CV folds, held-out halves, bootstraps, controls) must
+    keep the two together."""
+    s = str(gid)
+    return s[: -len(SUFFIX)] if s.endswith(SUFFIX) else s
+
+
+def base_groups(groups) -> "np.ndarray":
+    """:func:`base_group` of every entry of an array of group ids; the array itself (same dtype, so the same sort
+    order and folds as before) when no entry is a nuisance variant."""
+    a = np.asarray(groups)
+    if not any(str(g).endswith(SUFFIX) for g in a.ravel()):
+        return a
+    return np.array([base_group(g) for g in a.ravel()]).reshape(a.shape)
+
+
 def selected(seed: int, frac: float) -> bool:
     """Deterministic per seed, independent of the physics stream."""
     u = int(hashlib.sha256(f"nuisance:{seed}".encode()).hexdigest()[:12], 16) / float(16 ** 12)

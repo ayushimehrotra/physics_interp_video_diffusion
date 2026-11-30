@@ -124,7 +124,9 @@ def track_b(mcfg, data, out, seeds, n_groups, mode="n/a"):
     from physlaw.data.io import load_clip
     from physlaw.models.dit import PROMPTS
     from physlaw.models.registry import load_adapter
-    jobs = [(g, s) for s in seeds for g in groups_of(data)[:n_groups] if not (out / g / f"gen_seed{s}.mp4").exists()]
+    from physlaw.data.nuisance import base_group
+    base = [g for g in groups_of(data) if base_group(g) == g]      # a nuisance variant repeats its group's physics
+    jobs = [(g, s) for s in seeds for g in base[:n_groups] if not (out / g / f"gen_seed{s}.mp4").exists()]
     if not jobs:
         print("[07] track B: nothing to do")
         return
@@ -164,7 +166,7 @@ def main():
     ap.add_argument("--eval", default="configs/eval/outputs.yaml")
     ap.add_argument("--out", default=None, help="default cache/<model>/<family>[_trackB]")
     ap.add_argument("--seeds", default=None, help="track B: comma list or lo-hi (default: track_b.seeds)")
-    ap.add_argument("--n", type=int, default=None, help="track B: first n groups (default: track_b.n_groups)")
+    ap.add_argument("--n", type=int, default=None, help="track B: first n base groups (default: track_b.n_groups)")
     ap.add_argument("--force", action="store_true", help="track A: generate every seed even if the gate fails")
     ap.add_argument("--set", nargs="*", default=[])
     a = ap.parse_args()

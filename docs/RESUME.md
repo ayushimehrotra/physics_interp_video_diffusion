@@ -215,6 +215,21 @@ Order per model: L0 (builds `_maskfeat_v2.npz`), L2, L2b, L1, then L3 / L4. Smok
 
 ## 5. Plan (in order; GPU work)
 
+**2026-11-30, mentor's smoke run (`smoke/models/results/`, 13 models x 11 families, `--smoke 2`, his machine):
+every L0 number in it is an artefact; the run is a pipeline check only.** Causes, fixed in the eval code:
+(a) splits used the group dir name, so `<group>_nuisance` (same physics, new look; ~20% of F2–F12 groups) could be
+trained on while its base group was tested: a leak in every probe level of the full run (synthetic check: memorising
+features score R² +0.54 with the leak, −0.12 without). Now every split / half / bootstrap / control is by base group
+(`physlaw.data.nuisance.base_group`, used inside `ridge.grouped_kfold` and `select.group_halves`); results without
+nuisance variants (F1) are bit-identical (checked on the F1 cache). (b) 2 groups: the inner alpha search had no
+training group (all NaN -> alpha 1e-2) and held-out halves were one group each; now the middle alpha, and L0 below
+`min_groups` (10 base groups) writes `too_few_groups` (leaderboard n/a). (c) `r2_score` counted a rounding-level SST
+(~1e-32, pre-event targets constant within a group) as variance: −3e30 on F6 / F8; now a relative tolerance.
+(d) `--limit` took `f11_1100000` + `f11_1100000_nuisance` as "2 groups" (F11 identical R² over every quantity);
+now base groups. (e) Leaderboard: floor scored like the model (held-out, selected pool; frame pools have none, no
+longer 0.0), NaN targets dropped from the mean, degenerate object control shown as n/a. Next: the full run on his
+machine (`FULL=1 SKIP_DOWNLOAD=1 ... bash scripts/run_mentor.sh`).
+
 0. **All models, all families, all GPUs** (2026-11-21): `bash scripts/queues/run_all_models.sh --dry-run`, then
    `--smoke 2`, then without flags (resumable; `scripts/queues/run_models.py`). Every model's pipeline was smoke-run
    on F1 (`smoke/models/MATRIX.md`); Cosmos / PC1 / PC2 are skipped until their weights exist.

@@ -183,7 +183,7 @@ def main():
     ap.add_argument("--model", required=True)
     ap.add_argument("--data", required=True)
     ap.add_argument("--out", default=None, help="default cache/<model>/<family>")
-    ap.add_argument("--limit", type=int, default=None, help="first N groups only")
+    ap.add_argument("--limit", type=int, default=None, help="first N base groups only (plus their nuisance variants)")
     ap.add_argument("--save-tokens", type=int, nargs="*", default=[])
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--no-forecast", action="store_true",
@@ -200,7 +200,11 @@ def main():
     cfg = load_config(a.model, a.set)
     data = resolve_path(a.data)
     clips = list_clips(data)
-    groups = sorted({p.parent.name for p in clips})[: a.limit]
+    groups = sorted({p.parent.name for p in clips})
+    if a.limit:     # the first N BASE groups, each with its nuisance variant (never a group and its own variant as "2")
+        from physlaw.data.nuisance import base_group
+        keep = sorted({base_group(g) for g in groups})[: a.limit]
+        groups = [g for g in groups if base_group(g) in keep]
     clips = [p for p in clips if p.parent.name in groups]
     out = Path(a.out) if a.out else REPO / "cache" / cfg.name / data.name
     out.mkdir(parents=True, exist_ok=True)

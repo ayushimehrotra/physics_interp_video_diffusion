@@ -15,7 +15,7 @@ from typing import Mapping, Sequence
 
 import numpy as np
 
-from .ridge import DEFAULT_ALPHAS, feature_scale, grouped_kfold
+from .ridge import DEFAULT_ALPHAS, feature_scale, grouped_kfold, n_groups, varies
 
 
 def _r2_cols(Y: np.ndarray, P: np.ndarray, slices: list[slice]) -> np.ndarray:
@@ -23,9 +23,10 @@ def _r2_cols(Y: np.ndarray, P: np.ndarray, slices: list[slice]) -> np.ndarray:
     outputs with non-zero variance). Y, P [n, m]; returns [n_blocks]."""
     sse = ((Y - P) ** 2).sum(0)
     sst = ((Y - Y.mean(0)) ** 2).sum(0)
+    var = varies(Y)                 # ridge.varies: rounding-level SST is no variance
     out = np.empty(len(slices))
     for i, s in enumerate(slices):
-        ok = sst[s] > 0
+        ok = var[s]
         out[i] = float(np.mean(1.0 - sse[s][ok] / sst[s][ok])) if ok.any() else np.nan
     return out
 
@@ -92,12 +93,17 @@ def grid_probe(X: np.ndarray, blocks: Mapping[str, np.ndarray], groups: np.ndarr
     scores = np.zeros((fold_seeds, B))
     chosen = [[] for _ in range(B)]
     oof_all = np.zeros((fold_seeds, *Y.shape))
+    k = min(k, n_groups(groups))
     for seed in range(fold_seeds):
         oof = np.zeros_like(Y)
         for te in grouped_kfold(groups, k, seed):
             tr = np.setdiff1d(allr, te)
-            inner = _cv_all_alphas(X, Y, groups, tr, alphas, k, seed + 10_000, standardize)
-            best = _pick(Y[tr], inner, slices)
+            if n_groups(groups[tr]) < 2:      # nothing to hold out (ridge._inner_alpha): the middle penalty
+                best = np.full(B, len(alphas) // 2)
+            else:
+                inner = _cv_all_alphas(X, Y, groups, tr, alphas, min(k, n_groups(groups[tr])), seed + 10_000,
+                                       standardize)
+                best = _pick(Y[tr], inner, slices)
             d = _Dual(X, tr, standardize)
             KU = d.kernel(X, te)
             for ai in np.unique(best):

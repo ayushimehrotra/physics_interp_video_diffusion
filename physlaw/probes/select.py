@@ -18,6 +18,8 @@ from typing import Callable, Hashable, Mapping, Sequence
 
 import numpy as np
 
+from physlaw.data.nuisance import base_groups
+
 
 def holm(p: Mapping[Hashable, float]) -> dict:
     """Holm-adjusted p-values (monotone, capped at 1). NaN p-values are passed through."""
@@ -31,12 +33,18 @@ def holm(p: Mapping[Hashable, float]) -> dict:
 
 
 def group_halves(groups: Sequence, n_splits: int, seed: int = 0) -> list[tuple[np.ndarray, np.ndarray]]:
-    ug = np.unique(np.asarray(groups))
+    """Random halves of the (raw) group ids, split by BASE group: a nuisance variant is always in its base group's
+    half (physlaw.data.nuisance.base_group). Without nuisance variants: the plain split, as before."""
+    raw = np.unique(np.asarray(groups))
+    base = base_groups(raw)
+    ug = np.unique(base)
     rng = np.random.default_rng(seed)
     out = []
     for _ in range(n_splits):
         perm = rng.permutation(ug)
-        out.append((np.sort(perm[: len(ug) // 2]), np.sort(perm[len(ug) // 2:])))
+        a = set(perm[: len(ug) // 2].tolist())
+        inn = np.array([b in a for b in base])
+        out.append((np.sort(raw[inn]), np.sort(raw[~inn])))
     return out
 
 

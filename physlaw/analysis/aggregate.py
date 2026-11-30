@@ -4,8 +4,11 @@ primary number beside its floor / baseline and its 95% CI. Blank where a level h
 Entries ``scores["<level>.<law>"] = {"score", "floor", "ci95", "metric", "floor_is", ...}``; where each comes from:
   l0.<quantity>   mean held-out R² over the targets of each kinematic quantity (velocity, angular velocity, height,
                   acceleration, angle, ...; not position / mass / size: l0.json ``targets[*].heldout``);
-                  floor = mean mask-only floor R²; CI = mean of the targets' group-bootstrap CIs; ``selectivity`` = mean
-                  object-control selectivity (Hewitt & Liang) where present
+                  NaN targets are left out (``n_defined`` of ``n_targets``); floor = mean mask-only floor R² scored
+                  like the model (held-out halves, the selected cell's pool; frame pools have none:
+                  ``mask_floor_heldout``); CI = mean of the targets' group-bootstrap CIs; ``selectivity`` = mean
+                  object-control selectivity (Hewitt & Liang) where present, n/a when the control is degenerate (one
+                  object class); l0.json ``too_few_groups`` (fewer base groups than ``min_groups``): every cell n/a
   l0.mass_pre / l0.kappa_pre   audit H1: the best held-out R² of the PRE-event log_mass (inertia_factor: F10 kappa,
                   solid vs hollow) targets; ``decodable`` = some target with R² CI > 0, every selectivity > 0 and R² above
                   the untrained model's (the row of a model named "untrained*" on the same family, when present)
@@ -100,25 +103,60 @@ def _mass_pre(tg: dict, q: str):
     return out
 
 
+def _finite_mean(xs):
+    """Mean of the finite values (None when there is none)."""
+    v = [float(x) for x in xs if _num(x) is not None]
+    return float(np.mean(v)) if v else None
+
+
+def _floor(t: dict):
+    """A target's mask-only floor scored like the model (held-out halves, selected cell's pool; None for a frame
+    pool, which has no floor); l0.json files written before 2026-11-30 only have the pooled floor of the in-sample
+    best cell, whose frame pools read 0.0: None there too."""
+    if "mask_floor_heldout" in t:
+        return t["mask_floor_heldout"]["r2"]
+    mf = t.get("mask_floor") or {}
+    return None if str(mf.get("pool", "")).startswith("frame") else mf.get("r2")
+
+
 def _l0(d, fam):
     out = {}
     tg = d.get("targets", {})
+    qs = sorted({b.rsplit(".", 1)[-1] for b in tg} - set(L0_SKIP))
+    few = d.get("too_few_groups")
+    if few:                 # every fold trains on a handful of scenes: no number is reported (pipeline check only)
+        n = few["n_base_groups"]
+        keys = [k for k, q in (("mass_pre", "log_mass"), ("kappa_pre", "inertia_factor")) if _mass_pre(tg, q)]
+        return {q: {"score": None, "floor": None, "ci95": None, "metric": "held-out R²", "floor_is": "mask-only floor",
+                    "too_few_groups": n} for q in keys + qs}
     for key, q in (("mass_pre", "log_mass"), ("kappa_pre", "inertia_factor")):
         mp = _mass_pre(tg, q)
         if mp:
-            best = max(mp, key=lambda b: mp[b][0])
+            best = max(mp, key=lambda b: mp[b][0] if np.isfinite(mp[b][0]) else -np.inf)
             out[key] = entry(mp[best][0], None, None, f"held-out R² of pre-event {q} (best of {len(mp)})", "",
                              targets={b: v[0] for b, v in mp.items()},
                              decodable=any(v[1] > 0 and v[2] > 0 for v in mp.values()))
-    for q in sorted({b.rsplit(".", 1)[-1] for b in tg} - set(L0_SKIP)):
+    for q in qs:
         ts = [t for b, t in tg.items() if b.endswith("." + q) and "heldout" in t]
         if not ts:
             continue
-        sel = [t["selectivity"]["object"]["selectivity"] for t in ts if "object" in t.get("selectivity", {})]
-        cis = [t["r2_ci95"] for t in ts if t.get("r2_ci95")]
-        out[q] = entry(np.mean([t["heldout"]["score"] for t in ts]), np.mean([t["mask_floor"]["r2"] for t in ts]),
-                       list(np.mean(cis, 0)) if cis else None, f"held-out R² ({len(ts)} targets)", "mask-only floor",
-                       selectivity_object=float(np.mean(sel)) if sel else None)
+        # finite targets only: one undefined target (NaN) neither blanks the cell nor is averaged in
+        ok = [t for t in ts if _num(t["heldout"]["score"]) is not None]
+        if not ok:
+            continue
+        sels = [t["selectivity"]["object"] for t in ok if "object" in (t.get("selectivity") or {})]
+        sel = _finite_mean(s_["selectivity"] for s_ in sels if not s_.get("control_degenerate"))
+        cis = [t["r2_ci95"] for t in ok if t.get("r2_ci95") and all(_num(c) is not None for c in t["r2_ci95"])]
+        fl = [_floor(t) for t in ok]
+        n_fl = sum(_num(f) is not None for f in fl)
+        out[q] = entry(np.mean([t["heldout"]["score"] for t in ok]), _finite_mean(fl),
+                       list(np.mean(cis, 0)) if cis else None,
+                       "held-out R², mean over the targets where it is defined",
+                       "mask-only floor scored held-out, mean over the targets read through an object ROI pool "
+                       "(frame pools have no floor)" if any("mask_floor_heldout" in t for t in ok)
+                       else "mask-only floor (pooled; l0.json before 2026-11-30)",
+                       n_targets=len(ts), n_defined=len(ok), n_floor=n_fl,
+                       selectivity_object=sel, selectivity_object_na=bool(sels) and sel is None or None)
     return out
 
 
@@ -313,10 +351,10 @@ def flag_uninformative(rows: list[dict]) -> None:
         sc = r["scores"]
         for key, keys, what in (("l0.mass_pre", MASS_KEYS, "mass"), ("l0.kappa_pre", KAPPA_KEYS, "solid vs hollow")):
             e = sc.get(key)
-            if e is None:
+            if e is None or e.get("too_few_groups"):        # not measured: no verdict either way
                 continue
             u = (untr.get(r["family"]) or {}).get(key)
-            if u is not None and not r["model"].startswith("untrained"):
+            if u is not None and not u.get("too_few_groups") and not r["model"].startswith("untrained"):
                 e["above_untrained"] = any(v > u["targets"].get(b, -np.inf) for b, v in e["targets"].items())
                 e["decodable"] = bool(e["decodable"] and e["above_untrained"])
             if not e["decodable"]:
@@ -387,6 +425,8 @@ def cell(e: dict | None) -> str:
     """'score (floor) [lo, hi]' + flags."""
     if not e:
         return ""
+    if e.get("too_few_groups"):
+        return f"n/a ({e['too_few_groups']} scenes: too few)"
     s = _fmt(e["score"])
     if e.get("floor") is not None:
         s += f" ({_fmt(e['floor'])})"
@@ -395,6 +435,8 @@ def cell(e: dict | None) -> str:
     for k in ("iia", "selectivity_object"):
         if e.get(k) is not None:
             s += f" {k} {_fmt(e[k], '.2f')}"
+    if e.get("selectivity_object_na"):
+        s += " selectivity_object n/a (control degenerate: one object class)"
     if e.get("status") == "unmeasurable" or e.get("measurable") is False:
         s += " (unmeasurable)"
     if e.get("claim") is False:

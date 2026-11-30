@@ -92,8 +92,10 @@ from pathlib import Path
 
 import numpy as np
 
+from physlaw.data.nuisance import base_groups
 from physlaw.probes.grid import grid_probe
-from physlaw.probes.ridge import CONTROLS, adam_linear_probe, control_targets, r2_score, selectivity
+from physlaw.probes.ridge import CONTROLS, adam_linear_probe, control_targets, n_groups as count_groups, r2_score, \
+    selectivity
 from physlaw.probes.select import heldout_select
 from physlaw.tokens.project import roi_object_ids
 
@@ -560,8 +562,10 @@ def _run_rigidbench(job):
 
 
 def r2_boot_ci(oof: np.ndarray, Y: np.ndarray, groups: np.ndarray, n_boot: int = 500, seed: int = 0):
-    """Group-bootstrap 95% CI of a cell's out-of-fold R² (mean over fold seeds; oof [seeds, n, k])."""
+    """Group-bootstrap 95% CI of a cell's out-of-fold R² (mean over fold seeds; oof [seeds, n, k]); draws whole BASE
+    groups (a nuisance variant with its base group)."""
     Y = np.asarray(Y, float).reshape(len(Y), -1)
+    groups = base_groups(groups)
     ug = np.unique(groups)
     idx = {g: np.where(groups == g)[0] for g in ug}
     rng = np.random.default_rng(seed)
@@ -595,7 +599,13 @@ def run(cache_dir: Path, data_dir: Path, cfg, model_cfg, workers: int = 48, log=
     groups = np.array([r["group"] for r in recs])
     twins = np.array([r["twin"] for r in recs])
     n_groups = len(set(groups))
-    log(f"[L0] {len(recs)} clips / {n_groups} groups; acts {acts.shape}; layers {layers}; latent {sorted(lat)}")
+    n_scenes = count_groups(groups)              # base groups: a nuisance variant is not an independent scene
+    min_groups = int(cfg.get("min_groups", 10))
+    log(f"[L0] {len(recs)} clips / {n_groups} groups ({n_scenes} base groups); acts {acts.shape}; layers {layers}; "
+        f"latent {sorted(lat)}")
+    if n_scenes < min_groups:
+        log(f"[L0] WARNING: {n_scenes} base groups < min_groups {min_groups}: every fold trains on very few scenes; "
+            "the scores are a pipeline check only (too_few_groups; the leaderboard shows n/a)")
 
     from physlaw.models.base import token_spec
     spec = token_spec(model_cfg)
@@ -631,7 +641,7 @@ def run(cache_dir: Path, data_dir: Path, cfg, model_cfg, workers: int = 48, log=
                 log(f"[L0]   {i + 1}/{len(jobs)} cells")
 
     n_splits = int(cfg.get("selection", {}).get("n_splits", 50))
-    out = {"n_clips": len(recs), "n_groups": n_groups, "layers": layers, "targets": {},
+    out = {"n_clips": len(recs), "n_groups": n_groups, "n_base_groups": n_scenes, "layers": layers, "targets": {},
            "protocol": {"k_folds": int(probe["k_folds"]), "fold_seeds": int(probe["fold_seeds"]),
                         "test_groups_per_fold": n_groups / int(probe["k_folds"]),
                         "selection_splits": n_splits}}
@@ -659,6 +669,11 @@ def run(cache_dir: Path, data_dir: Path, cfg, model_cfg, workers: int = 48, log=
             "tracker": {"r2": geom["score_mean"], "r2_sd": geom["score_sd"]},
             "heldout": _select(cells, Y[b], groups, n_splits),
         }
+        # the floor scored like the model: held-out halves, on the SELECTED cell's pool (frame pools: no floor, None)
+        spool = out["targets"][b]["heldout"]["selected"].rsplit("/", 1)[1]
+        fk = ("mask", f"w.{spool}")
+        out["targets"][b]["mask_floor_heldout"] = {
+            "pool": spool, "r2": _select({"floor": res[fk][b]}, Y[b], groups, n_splits)["score"] if fk in res else None}
         out["targets"][b]["r2_ci95"] = r2_boot_ci(cells[out["targets"][b]["heldout"]["selected"]]["oof"], Y[b], groups)
         if lat:
             lcells = {f"{lk}/{_pool_name(kind, o, ph)}": res[("lat", pools.index(_pool_name(kind, o, ph)), lk)][b]
@@ -669,19 +684,20 @@ def run(cache_dir: Path, data_dir: Path, cfg, model_cfg, workers: int = 48, log=
     sjobs = []
     for b, t in out["targets"].items():
         o = b.split(".")[0]
-        for name, Yc in control_targets(Y[b], groups, ids[o], seed=0).items():
+        ctl = control_targets(Y[b], groups, ids[o], seed=0)
+        for name, Yc in ctl.items():
             Y[f"{b}|{name}"] = Yc
         lk, pname = t["heldout"]["selected"].rsplit("/", 1)
         sjobs.append((("act", pools.index(pname), [_lname(l) for l in layers].index(lk)), b,
-                      [f"{b}|{c}" for c in CONTROLS]))
+                      [f"{b}|{c}" for c in CONTROLS if c in ctl]))
     with ProcessPoolExecutor(workers) as ex:            # fork after Y holds the control blocks
         for (xf, b), r in ex.map(_run_cell, [((xf, b), xf, v) for xf, b, v in sjobs], chunksize=1):
             P = res[xf][b]["oof"].mean(0)
             out["targets"][b]["selectivity"] = {c: selectivity(Y[b], P, Y[f"{b}|{c}"], r[f"{b}|{c}"]["oof"].mean(0),
-                                                               groups) for c in CONTROLS}
+                                                               groups) for c in CONTROLS if f"{b}|{c}" in r}
     log(f"[L0] selectivity controls: {len(sjobs)} cells")
     # one-twin-per-group refit of post-event targets at the selected cell (and its pool's mask floor)
-    if n_groups < int(cfg.get("one_twin_refit_below", 200)):
+    if n_scenes < int(cfg.get("one_twin_refit_below", 200)):
         rjobs = []
         for b, t in out["targets"].items():
             if b.split(".")[1] != "post":
@@ -699,6 +715,8 @@ def run(cache_dir: Path, data_dir: Path, cfg, model_cfg, workers: int = 48, log=
         log(f"[L0] one-twin refit: {len(rjobs)} fits")
 
     out["mass_pre_event"] = mass_pre_event(out["targets"])
+    if n_scenes < min_groups:
+        out["too_few_groups"] = {"n_base_groups": n_scenes, "min_groups": min_groups}
     si = cfg.get("same_instrument") or {}
     if si.get("enabled", True):
         out["same_instrument"] = same_instrument(acts, pools, layers, labels, groups, out["targets"], probe,
